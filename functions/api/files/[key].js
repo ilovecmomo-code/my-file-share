@@ -1,5 +1,10 @@
 import { isAuthenticatedAdmin } from '../../../lib/auth.js';
-import { getRuntimeConfig, isValidStorageKey } from '../../../lib/config.js';
+import {
+  getRuntimeConfig,
+  isValidStorageKey,
+  normalizeVisibility,
+  toObjectPath,
+} from '../../../lib/config.js';
 import {
   errorResponse,
   isSameOriginRequest,
@@ -9,7 +14,7 @@ import {
 import { StorageError, deleteSupabaseFiles } from '../../../lib/supabase.js';
 
 /**
- * DELETE /api/files/:key (Admin only — single file delete)
+ * DELETE /api/files/:key?visibility=public|private (Admin only — single file delete)
  */
 export async function onRequestDelete({ request, env, params }) {
   if (!isSameOriginRequest(request)) {
@@ -30,9 +35,13 @@ export async function onRequestDelete({ request, env, params }) {
     return errorResponse('Invalid file identifier.', 400);
   }
 
+  const url = new URL(request.url);
+  const visibility = normalizeVisibility(url.searchParams.get('visibility'));
+  const objectPath = toObjectPath(key, visibility);
+
   try {
-    await deleteSupabaseFiles(cfg, [key]);
-    return jsonResponse({ deleted: key });
+    await deleteSupabaseFiles(cfg, [objectPath]);
+    return jsonResponse({ deleted: key, visibility });
   } catch (err) {
     if (err instanceof StorageError) {
       return errorResponse(err.message, err.status, err.code);

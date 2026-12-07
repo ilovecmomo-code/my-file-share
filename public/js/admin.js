@@ -1,7 +1,7 @@
 /**
  * Password-protected Admin page controller (/admin).
- * Handles cookie-based login, drag-and-drop direct signed uploads with
- * real-time XHR byte progress & cancellation, quota display, and deletion.
+ * Handles cookie-based login, uploading to Public (/) or Private (/private)
+ * with real-time XHR byte progress & cancellation, quota display, and deletion.
  */
 
 import {
@@ -24,21 +24,29 @@ import {
 const MAX_CONCURRENT_UPLOADS = 2;
 
 const state = {
-  config: { ...DEFAULT_CONFIG },
+  config: { ...DEFAULT_CONFIG, privateEnabled: false },
   authenticated: false,
   files: [],
   totalBytes: 0,
+  publicCount: 0,
+  privateCount: 0,
+  uploadVisibility: 'public', // 'public' | 'private'
+  visibilityFilter: 'all', // 'all' | 'public' | 'private'
   search: '',
   loadingFiles: false,
   filesError: null,
-  selectedKeys: new Set(),
-  queue: [], // Upload task objects
+  selectedIds: new Set(), // `${visibility}:${key}`
+  queue: [],
   activeUploads: 0,
   dragDepth: 0,
-  pendingDelete: null, // { keys: string[], label: string }
+  pendingDelete: null, // { items: Array<{key, visibility}>, label: string }
 };
 
 let nextTaskId = 1;
+
+function itemId(file) {
+  return `${file.visibility || 'public'}:${file.key}`;
+}
 
 const els = {
   siteName: document.getElementById('site-name'),
@@ -60,7 +68,11 @@ const els = {
   quotaCount: document.getElementById('quota-count'),
   quotaRules: document.getElementById('quota-rules'),
 
+  targetPublicBtn: document.getElementById('target-public-btn'),
+  targetPrivateBtn: document.getElementById('target-private-btn'),
+  privateUnconfiguredNote: document.getElementById('private-unconfigured-note'),
   dropzone: document.getElementById('dropzone'),
+  dropzoneTitle: document.getElementById('dropzone-title'),
   fileInput: document.getElementById('file-input'),
   dropzoneHint: document.getElementById('dropzone-hint'),
   allowedTags: document.getElementById('allowed-tags'),
@@ -73,6 +85,10 @@ const els = {
   adminSearch: document.getElementById('admin-search'),
   adminSearchClear: document.getElementById('admin-search-clear'),
   adminRefreshBtn: document.getElementById('admin-refresh-btn'),
+  visFilterStrip: document.getElementById('visibility-filter-strip'),
+  countAll: document.getElementById('count-all'),
+  countPublic: document.getElementById('count-public'),
+  countPrivate: document.getElementById('count-private'),
   batchBar: document.getElementById('batch-bar'),
   batchCount: document.getElementById('batch-count'),
   batchClearBtn: document.getElementById('batch-clear-btn'),
@@ -109,6 +125,33 @@ function showView(mode) {
   }
 }
 
+function updateUploadTargetUI() {
+  const isPrivate = state.uploadVisibility === 'private';
+  els.targetPublicBtn.setAttribute('aria-pressed', String(!isPrivate));
+  els.targetPrivateBtn.setAttribute('aria-pressed', String(isPrivate));
+  els.targetPrivateBtn.classList.toggle('is-private-active', isPrivate);
+  els.dropzone.classList.toggle('is-private-target', isPrivate);
+
+  els.privateUnconfiguredNote.hidden = !(isPrivate && !state.config.privateEnabled);
+
+  // Build title safely with DOM nodes
+  els.dropzoneTitle.replaceChildren();
+  els.dropzoneTitle.appendChild(document.createTextNode('Drop '));
+  const strong = document.createElement('strong');
+  strong.textContent = isPrivate ? 'private' : 'public';
+  els.dropzoneTitle.appendChild(strong);
+  els.dropzoneTitle.appendChild(document.createTextNode(' files here, or '));
+  const browse = document.createElement('span');
+  browse.className = 'dropzone-browse';
+  browse.textContent = 'browse your device';
+  els.dropzoneTitle.appendChild(browse);
+
+  const cfg = state.config;
+  els.dropzoneHint.textContent = isPrivate
+    ? `Saved to Private (/private — password required) · Up to ${cfg.maxFileSizeMb} MB per file`
+    : `Saved to Public (/ — anyone can view & download) · Up to ${cfg.maxFileSizeMb} MB per file`;
+}
+
 function applyConfigUI() {
   const cfg = state.config;
   if (cfg.siteName) {
@@ -121,7 +164,6 @@ function applyConfigUI() {
   els.demoBadge.hidden = !isLocal;
 
   els.fileInput.setAttribute('accept', buildAcceptAttribute(cfg.allowedExtensions));
-  els.dropzoneHint.textContent = `Up to ${cfg.maxFileSizeMb} MB per file · PDF, images, Office docs, text, CSV/JSON, archives, audio & video`;
   els.quotaRules.textContent = `Max ${cfg.maxFileSizeMb} MB per file · ${cfg.allowedExtensions.length} allowed types`;
 
   const frag = document.createDocumentFragment();
@@ -132,6 +174,7 @@ function applyConfigUI() {
     frag.appendChild(tag);
   }
   els.allowedTags.replaceChildren(frag);
+  updateUploadTargetUI();
 }
 
 function renderQuota() {
@@ -147,12 +190,16 @@ function renderQuota() {
   els.quotaFill.classList.toggle('is-high', pctRaw >= 90);
 
   const count = state.files.length;
-  els.quotaCount.textContent = count === 1 ? '1 file uploaded' : `${count} files uploaded`;
+  const breakdown =
+    state.privateCount > 0
+      ? ` (${state.publicCount} public, ${state.privateCount} private)`
+      : '';
+  els.quotaCount.textContent = `${count === 1 ? '1 file' : `${count} files`} uploaded${breakdown}`;
 }
 
 function handleSessionExpired() {
   state.authenticated = false;
-  state.selectedKeys.clear();
+  state.selectedIds.clear();
   showView('login');
   els.loginError.textContent = 'Your admin session expired. Please sign in again.';
   els.loginError.hidden = false;
@@ -172,7 +219,7 @@ async function checkSession() {
       return;
     }
   } catch {
-    // Ignore and show login screen
+    // Fall through to login view
   }
   state.authenticated = false;
   showView('login');
@@ -227,16 +274,15 @@ async function handleLogout() {
   try {
     await fetch('/api/logout', { method: 'POST' });
   } catch {
-    // Proceed to clear client view either way
+    // Clear UI either way
   } finally {
     els.logoutBtn.disabled = false;
   }
-  // Abort any in-flight uploads on sign-out
   for (const task of state.queue) {
     if (task.xhr) task.xhr.abort();
   }
   state.queue = [];
-  state.selectedKeys.clear();
+  state.selectedIds.clear();
   state.authenticated = false;
   renderQueue();
   showView('login');
@@ -248,6 +294,7 @@ async function handleLogout() {
 function enqueueFiles(fileList) {
   const files = Array.from(fileList || []);
   if (files.length === 0) return;
+  const targetVis = state.uploadVisibility;
 
   for (const file of files) {
     const check = validateClientFile(file, state.config);
@@ -256,10 +303,11 @@ function enqueueFiles(fileList) {
       file,
       name: file.name,
       size: file.size,
+      visibility: targetVis,
       loaded: 0,
       percent: 0,
       speed: 0,
-      status: check.ok ? 'queued' : 'error', // queued | preparing | uploading | done | error | canceled
+      status: check.ok ? 'queued' : 'error',
       detail: check.ok ? 'Waiting in queue…' : check.reason,
       xhr: null,
       el: null,
@@ -294,6 +342,7 @@ async function startUploadTask(task) {
         name: task.file.name,
         size: task.file.size,
         type: task.file.type || '',
+        visibility: task.visibility,
       }),
     });
 
@@ -310,18 +359,26 @@ async function startUploadTask(task) {
       throw new Error(signed.error || `Server rejected file (HTTP ${res.status}).`);
     }
 
-    // Check if user canceled during preparation
     if (task.status === 'canceled') return;
 
-    await uploadViaXhr(task, signed.uploadUrl, signed.contentType || task.file.type || 'application/octet-stream');
+    await uploadViaXhr(
+      task,
+      signed.uploadUrl,
+      signed.contentType || task.file.type || 'application/octet-stream'
+    );
 
     task.status = 'done';
     task.percent = 100;
     task.loaded = task.size;
-    task.detail = `${formatBytes(task.size)} uploaded`;
+    task.detail = `${formatBytes(task.size)} uploaded to ${
+      task.visibility === 'private' ? 'Private (/private)' : 'Public (/)'
+    }`;
     task.xhr = null;
     updateTaskRow(task);
-    showToast(`Uploaded ${signed.name || task.name}`, 'success');
+    showToast(
+      `Uploaded ${signed.name || task.name} (${task.visibility})`,
+      'success'
+    );
     await loadFiles({ silent: true });
   } catch (err) {
     task.xhr = null;
@@ -383,7 +440,7 @@ function uploadViaXhr(task, uploadUrl, contentType) {
           message = parsed.message || parsed.error;
         }
       } catch {
-        // Ignore non-JSON error body
+        // Ignore non-JSON body
       }
       reject(new Error(message));
     });
@@ -428,10 +485,23 @@ function createTaskRow(task) {
   const top = document.createElement('div');
   top.className = 'queue-item-top';
 
+  const nameWrap = document.createElement('div');
+  nameWrap.className = 'file-name-line';
+  nameWrap.style.flex = '1';
+
   const nameEl = document.createElement('span');
   nameEl.className = 'queue-file-name';
+  nameEl.style.flex = '0 1 auto';
   nameEl.textContent = task.name;
   nameEl.title = task.name;
+  nameWrap.appendChild(nameEl);
+
+  const chip = document.createElement('span');
+  chip.className = `vis-chip ${
+    task.visibility === 'private' ? 'vis-chip-private' : 'vis-chip-public'
+  }`;
+  chip.textContent = task.visibility === 'private' ? 'Private' : 'Public';
+  nameWrap.appendChild(chip);
 
   const statusRow = document.createElement('div');
   statusRow.className = 'queue-status-row';
@@ -481,7 +551,7 @@ function createTaskRow(task) {
 
   statusRow.appendChild(statusEl);
   statusRow.appendChild(actionBtn);
-  top.appendChild(nameEl);
+  top.appendChild(nameWrap);
   top.appendChild(statusRow);
 
   const track = document.createElement('div');
@@ -574,14 +644,27 @@ function renderQueue() {
 
 function getVisibleFiles() {
   const q = state.search.trim().toLowerCase();
-  if (!q) return state.files;
-  return state.files.filter(
-    (f) => f.name.toLowerCase().includes(q) || f.ext.toLowerCase().includes(q)
-  );
+  return state.files.filter((f) => {
+    const vis = f.visibility || 'public';
+    if (state.visibilityFilter !== 'all' && vis !== state.visibilityFilter) {
+      return false;
+    }
+    if (!q) return true;
+    return f.name.toLowerCase().includes(q) || f.ext.toLowerCase().includes(q);
+  });
+}
+
+function updateVisibilityFilterCounts() {
+  els.countAll.textContent = String(state.files.length);
+  els.countPublic.textContent = String(state.publicCount);
+  els.countPrivate.textContent = String(state.privateCount);
+  for (const btn of els.visFilterStrip.querySelectorAll('[data-vis]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.vis === state.visibilityFilter));
+  }
 }
 
 function updateBatchBar() {
-  const selectedCount = state.selectedKeys.size;
+  const selectedCount = state.selectedIds.size;
   els.batchBar.hidden = selectedCount === 0;
   els.batchCount.textContent =
     selectedCount === 1 ? '1 file selected' : `${selectedCount} files selected`;
@@ -592,14 +675,15 @@ function updateBatchBar() {
     els.selectAll.indeterminate = false;
     return;
   }
-  const visibleSelected = visible.filter((f) => state.selectedKeys.has(f.key)).length;
+  const visibleSelected = visible.filter((f) => state.selectedIds.has(itemId(f))).length;
   els.selectAll.checked = visibleSelected === visible.length;
   els.selectAll.indeterminate = visibleSelected > 0 && visibleSelected < visible.length;
 }
 
 function renderAdminRow(file) {
   const tr = document.createElement('tr');
-  const isSelected = state.selectedKeys.has(file.key);
+  const id = itemId(file);
+  const isSelected = state.selectedIds.has(id);
   tr.className = `file-row has-check${isSelected ? ' is-selected' : ''}`;
 
   const tdCheck = document.createElement('td');
@@ -610,8 +694,8 @@ function renderAdminRow(file) {
   cb.checked = isSelected;
   cb.setAttribute('aria-label', `Select ${file.name}`);
   cb.addEventListener('change', () => {
-    if (cb.checked) state.selectedKeys.add(file.key);
-    else state.selectedKeys.delete(file.key);
+    if (cb.checked) state.selectedIds.add(id);
+    else state.selectedIds.delete(id);
     tr.classList.toggle('is-selected', cb.checked);
     updateBatchBar();
   });
@@ -619,7 +703,7 @@ function renderAdminRow(file) {
 
   const tdName = document.createElement('td');
   tdName.className = 'col-name-cell';
-  tdName.appendChild(createFileIdentityElement(file));
+  tdName.appendChild(createFileIdentityElement(file, { showVisibility: true }));
 
   const tdSize = document.createElement('td');
   tdSize.className = 'cell-size';
@@ -639,7 +723,10 @@ function renderAdminRow(file) {
   copyBtn.type = 'button';
   copyBtn.className = 'btn btn-secondary btn-sm';
   copyBtn.dataset.label = 'Copy link';
-  copyBtn.setAttribute('aria-label', `Copy direct link for ${file.name}`);
+  copyBtn.setAttribute(
+    'aria-label',
+    `Copy ${file.visibility === 'private' ? 'private' : 'direct'} link for ${file.name}`
+  );
   copyBtn.appendChild(ICONS.link());
   const copyText = document.createElement('span');
   copyText.textContent = 'Copy link';
@@ -661,7 +748,11 @@ function renderAdminRow(file) {
   delBtn.setAttribute('aria-label', `Delete ${file.name}`);
   delBtn.appendChild(ICONS.trash());
   delBtn.addEventListener('click', () => {
-    openDeleteDialog([file.key], `${file.name} (${formatBytes(file.size)})`);
+    const scopeLabel = file.visibility === 'private' ? 'Private · ' : '';
+    openDeleteDialog(
+      [{ key: file.key, visibility: file.visibility || 'public' }],
+      `${scopeLabel}${file.name} (${formatBytes(file.size)})`
+    );
   });
 
   group.appendChild(copyBtn);
@@ -679,6 +770,7 @@ function renderAdminRow(file) {
 
 function renderFiles() {
   renderQuota();
+  updateVisibilityFilterCounts();
 
   els.adminSkeleton.hidden = !state.loadingFiles;
   els.adminErrorBanner.hidden = !state.filesError;
@@ -693,10 +785,9 @@ function renderFiles() {
     return;
   }
 
-  // Drop stale selections
-  const validKeys = new Set(state.files.map((f) => f.key));
-  for (const k of [...state.selectedKeys]) {
-    if (!validKeys.has(k)) state.selectedKeys.delete(k);
+  const validIds = new Set(state.files.map(itemId));
+  for (const id of [...state.selectedIds]) {
+    if (!validIds.has(id)) state.selectedIds.delete(id);
   }
   updateBatchBar();
 
@@ -706,7 +797,15 @@ function renderFiles() {
     els.adminEmpty.hidden = false;
     if (state.search.trim() && state.files.length > 0) {
       els.adminEmptyTitle.textContent = 'No matching files';
-      els.adminEmptyDesc.textContent = 'Clear the filter box to see all uploaded files.';
+      els.adminEmptyDesc.textContent = 'Clear the filter box to see uploaded files.';
+    } else if (state.visibilityFilter === 'private') {
+      els.adminEmptyTitle.textContent = 'No private files yet';
+      els.adminEmptyDesc.textContent =
+        'Switch the upload toggle above to "Private" and drop files to share them only with people who have the private password.';
+    } else if (state.visibilityFilter === 'public') {
+      els.adminEmptyTitle.textContent = 'No public files yet';
+      els.adminEmptyDesc.textContent =
+        'Switch the upload toggle above to "Public" to upload files visible to everyone.';
     } else {
       els.adminEmptyTitle.textContent = 'No files uploaded yet';
       els.adminEmptyDesc.textContent =
@@ -733,13 +832,25 @@ async function loadFiles({ silent = false } = {}) {
   }
 
   try {
-    const res = await fetch('/api/files', { cache: 'no-store' });
+    const res = await fetch('/api/files?scope=all', { cache: 'no-store' });
+    if (res.status === 401) {
+      handleSessionExpired();
+      return;
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || `Failed to fetch files (HTTP ${res.status}).`);
     }
     state.files = Array.isArray(data.files) ? data.files : [];
     state.totalBytes = Number(data.totalBytes || 0);
+    state.publicCount =
+      typeof data.publicCount === 'number'
+        ? data.publicCount
+        : state.files.filter((f) => (f.visibility || 'public') === 'public').length;
+    state.privateCount =
+      typeof data.privateCount === 'number'
+        ? data.privateCount
+        : state.files.filter((f) => f.visibility === 'private').length;
     if (Number.isFinite(Number(data.quotaBytes)) && data.quotaBytes > 0) {
       state.config.storageQuotaBytes = Number(data.quotaBytes);
     }
@@ -752,34 +863,31 @@ async function loadFiles({ silent = false } = {}) {
   }
 }
 
-function openDeleteDialog(keys, label) {
-  state.pendingDelete = { keys, label };
-  const isBatch = keys.length > 1;
+function openDeleteDialog(items, label) {
+  state.pendingDelete = { items, label };
+  const isBatch = items.length > 1;
   els.deleteDialogTitle.textContent = isBatch
-    ? `Delete ${keys.length} files?`
+    ? `Delete ${items.length} files?`
     : 'Delete file?';
   els.deleteDialogDesc.textContent = isBatch
-    ? 'These files will be permanently removed from storage. Their direct download links will stop working immediately.'
-    : 'This permanently removes the file from storage. Anyone with its direct link will no longer be able to download it.';
+    ? 'These files will be permanently removed from storage. Their download links will stop working immediately.'
+    : 'This permanently removes the file from storage. Anyone with its link will no longer be able to download it.';
   els.deleteDialogTarget.textContent = label;
   els.deleteConfirmBtn.disabled = false;
   els.deleteConfirmBtn.textContent = isBatch
-    ? `Delete ${keys.length} files`
+    ? `Delete ${items.length} files`
     : 'Delete permanently';
 
   if (typeof els.deleteDialog.showModal === 'function') {
     els.deleteDialog.showModal();
-  } else {
-    // Graceful fallback for very old browsers without <dialog>
-    if (window.confirm(`${els.deleteDialogTitle.textContent}\n\n${label}`)) {
-      confirmDelete();
-    }
+  } else if (window.confirm(`${els.deleteDialogTitle.textContent}\n\n${label}`)) {
+    confirmDelete();
   }
 }
 
 async function confirmDelete() {
   if (!state.pendingDelete) return;
-  const { keys } = state.pendingDelete;
+  const { items } = state.pendingDelete;
 
   els.deleteConfirmBtn.disabled = true;
   els.deleteCancelBtn.disabled = true;
@@ -789,15 +897,19 @@ async function confirmDelete() {
 
   try {
     let res;
-    if (keys.length === 1) {
-      res = await fetch(`/api/files/${encodeURIComponent(keys[0])}`, {
-        method: 'DELETE',
-      });
+    if (items.length === 1) {
+      const target = items[0];
+      const visQuery =
+        target.visibility === 'private' ? '?visibility=private' : '';
+      res = await fetch(
+        `/api/files/${encodeURIComponent(target.key)}${visQuery}`,
+        { method: 'DELETE' }
+      );
     } else {
       res = await fetch('/api/files', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ keys }),
+        body: JSON.stringify({ items }),
       });
     }
 
@@ -812,10 +924,10 @@ async function confirmDelete() {
       throw new Error(data.error || `Delete failed (HTTP ${res.status}).`);
     }
 
-    for (const k of keys) state.selectedKeys.delete(k);
+    for (const item of items) state.selectedIds.delete(itemId(item));
     if (els.deleteDialog.open) els.deleteDialog.close();
     showToast(
-      keys.length === 1 ? 'File deleted.' : `Deleted ${keys.length} files.`,
+      items.length === 1 ? 'File deleted.' : `Deleted ${items.length} files.`,
       'success'
     );
     await loadFiles({ silent: true });
@@ -841,7 +953,23 @@ function bindEvents() {
     els.togglePassword.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
   });
 
-  // Dropzone click & keyboard trigger
+  els.targetPublicBtn.addEventListener('click', () => {
+    state.uploadVisibility = 'public';
+    updateUploadTargetUI();
+  });
+
+  els.targetPrivateBtn.addEventListener('click', () => {
+    state.uploadVisibility = 'private';
+    updateUploadTargetUI();
+  });
+
+  for (const btn of els.visFilterStrip.querySelectorAll('[data-vis]')) {
+    btn.addEventListener('click', () => {
+      state.visibilityFilter = btn.dataset.vis;
+      renderFiles();
+    });
+  }
+
   els.dropzone.addEventListener('click', (e) => {
     if (e.target !== els.fileInput) {
       els.fileInput.click();
@@ -861,7 +989,6 @@ function bindEvents() {
     }
   });
 
-  // Prevent browser from opening dropped files if dropped near the zone
   window.addEventListener('dragover', (e) => e.preventDefault());
   window.addEventListener('drop', (e) => {
     if (!els.dropzone.contains(e.target)) {
@@ -924,27 +1051,25 @@ function bindEvents() {
   els.selectAll.addEventListener('change', () => {
     const visible = getVisibleFiles();
     if (els.selectAll.checked) {
-      for (const f of visible) state.selectedKeys.add(f.key);
+      for (const f of visible) state.selectedIds.add(itemId(f));
     } else {
-      for (const f of visible) state.selectedKeys.delete(f.key);
+      for (const f of visible) state.selectedIds.delete(itemId(f));
     }
     renderFiles();
   });
 
   els.batchClearBtn.addEventListener('click', () => {
-    state.selectedKeys.clear();
+    state.selectedIds.clear();
     renderFiles();
   });
 
   els.batchDeleteBtn.addEventListener('click', () => {
-    const keys = [...state.selectedKeys];
-    if (keys.length === 0) return;
-    const totalSel = state.files
-      .filter((f) => state.selectedKeys.has(f.key))
-      .reduce((sum, f) => sum + f.size, 0);
+    const selectedFiles = state.files.filter((f) => state.selectedIds.has(itemId(f)));
+    if (selectedFiles.length === 0) return;
+    const totalSel = selectedFiles.reduce((sum, f) => sum + f.size, 0);
     openDeleteDialog(
-      keys,
-      `${keys.length} selected files (${formatBytes(totalSel)} total)`
+      selectedFiles.map((f) => ({ key: f.key, visibility: f.visibility || 'public' })),
+      `${selectedFiles.length} selected files (${formatBytes(totalSel)} total)`
     );
   });
 
@@ -955,7 +1080,6 @@ function bindEvents() {
 
   els.deleteConfirmBtn.addEventListener('click', confirmDelete);
 
-  // Close modal when clicking backdrop
   els.deleteDialog.addEventListener('click', (e) => {
     if (e.target === els.deleteDialog && !els.deleteConfirmBtn.disabled) {
       state.pendingDelete = null;

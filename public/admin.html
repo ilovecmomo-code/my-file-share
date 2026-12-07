@@ -18,10 +18,10 @@
         </a>
         <nav class="topbar-actions" aria-label="Admin navigation">
           <a href="/" class="btn btn-ghost btn-sm">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m15 18-6-6 6-6" />
-            </svg>
-            Public site
+            Public
+          </a>
+          <a href="/private" class="btn btn-ghost btn-sm">
+            Private
           </a>
           <button type="button" id="logout-btn" class="btn btn-secondary btn-sm" hidden>
             Sign out
@@ -125,8 +125,41 @@
 
           <!-- Drag & Drop Uploader -->
           <section class="card card-section" aria-label="Upload files">
-            <div class="section-bar">
+            <div class="section-bar section-bar-wrap">
               <h2 class="section-title">Upload Files</h2>
+              <div class="segmented" role="group" aria-label="Upload destination">
+                <button
+                  type="button"
+                  id="target-public-btn"
+                  class="segmented-btn"
+                  aria-pressed="true"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10" />
+                    <path d="M2 12h20" />
+                    <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                  </svg>
+                  Public
+                </button>
+                <button
+                  type="button"
+                  id="target-private-btn"
+                  class="segmented-btn"
+                  aria-pressed="false"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                  </svg>
+                  Private
+                </button>
+              </div>
+            </div>
+
+            <div id="private-unconfigured-note" class="banner-warn" hidden>
+              <span>
+                <strong>Heads up:</strong> <code>PRIVATE_PASSWORD</code> isn't set yet. You can still upload private files now, then add <code>PRIVATE_PASSWORD</code> in Cloudflare Pages so invited visitors can open <a href="/private" class="inline-link">/private</a>.
+              </span>
             </div>
 
             <div
@@ -150,8 +183,8 @@
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
               </div>
-              <p class="dropzone-title">
-                Drop files here, or <span class="dropzone-browse">browse your device</span>
+              <p class="dropzone-title" id="dropzone-title">
+                Drop <strong>public</strong> files here, or <span class="dropzone-browse">browse your device</span>
               </p>
               <p class="dropzone-hint" id="dropzone-hint">
                 Up to 25 MB per file · PDF, images, Office docs, text, CSV/JSON, archives, audio &amp; video
@@ -211,6 +244,21 @@
                     <path d="M21 3v5h-5" />
                   </svg>
                   Refresh
+                </button>
+              </div>
+
+              <div class="filter-strip" id="visibility-filter-strip" role="group" aria-label="Filter by visibility">
+                <button type="button" class="filter-pill" data-vis="all" aria-pressed="true">
+                  <span>All</span>
+                  <span class="filter-count" id="count-all">0</span>
+                </button>
+                <button type="button" class="filter-pill" data-vis="public" aria-pressed="false">
+                  <span>Public</span>
+                  <span class="filter-count" id="count-public">0</span>
+                </button>
+                <button type="button" class="filter-pill" data-vis="private" aria-pressed="false">
+                  <span>Private</span>
+                  <span class="filter-count" id="count-private">0</span>
                 </button>
               </div>
             </div>

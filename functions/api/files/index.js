@@ -1,5 +1,10 @@
 import { isAuthenticatedAdmin } from '../../../lib/auth.js';
-import { getRuntimeConfig, isValidStorageKey } from '../../../lib/config.js';
+import {
+  getRuntimeConfig,
+  isValidStorageKey,
+  normalizeVisibility,
+  toObjectPath,
+} from '../../../lib/config.js';
 import {
   HttpBodyError,
   errorResponse,
@@ -10,14 +15,16 @@ import {
 import {
   StorageError,
   deleteSupabaseFiles,
+  listAllSupabaseFiles,
   listSupabaseFiles,
 } from '../../../lib/supabase.js';
 
 /**
- * GET /api/files (Public)
- * Lists all uploaded files with metadata and permanent shareable download paths.
+ * GET /api/files
+ * - Default (public): lists ONLY public files (no login needed).
+ * - ?scope=all (admin only): lists BOTH public and private files + combined totals.
  */
-export async function onRequestGet({ env }) {
+export async function onRequestGet({ request, env }) {
   const cfg = getRuntimeConfig(env);
   if (!cfg.hasSupabase) {
     return errorResponse(
@@ -27,8 +34,35 @@ export async function onRequestGet({ env }) {
     );
   }
 
+  const url = new URL(request.url);
+  const scope = url.searchParams.get('scope') || 'public';
+
+  if (scope === 'all') {
+    if (!(await isAuthenticatedAdmin(request, cfg))) {
+      return errorResponse('Admin authentication required.', 401, 'UNAUTHORIZED');
+    }
+    try {
+      const data = await listAllSupabaseFiles(cfg);
+      return jsonResponse({
+        files: data.files,
+        totalBytes: data.totalBytes,
+        publicBytes: data.publicBytes,
+        privateBytes: data.privateBytes,
+        publicCount: data.publicCount,
+        privateCount: data.privateCount,
+        count: data.files.length,
+        quotaBytes: cfg.storageQuotaBytes,
+      });
+    } catch (err) {
+      if (err instanceof StorageError) {
+        return errorResponse(err.message, err.status, err.code);
+      }
+      return errorResponse('Failed to load files from storage.', 502);
+    }
+  }
+
   try {
-    const { files, totalBytes } = await listSupabaseFiles(cfg);
+    const { files, totalBytes } = await listSupabaseFiles(cfg, 'public');
     return jsonResponse({
       files,
       totalBytes,
@@ -45,7 +79,9 @@ export async function onRequestGet({ env }) {
 
 /**
  * DELETE /api/files (Admin only — batch delete)
- * Body: { keys: ["key1", "key2", ...] }
+ * Supports either:
+ *   - { items: [{ key: "...", visibility: "public" | "private" }, ...] }
+ *   - { keys: ["..."] } (defaults to public for backwards compatibility)
  */
 export async function onRequestDelete({ request, env }) {
   if (!isSameOriginRequest(request)) {
@@ -69,22 +105,32 @@ export async function onRequestDelete({ request, env }) {
     return errorResponse('Invalid JSON payload.', 400);
   }
 
-  if (!Array.isArray(body.keys) || body.keys.length === 0) {
-    return errorResponse('Provide at least one file key to delete.', 400);
+  let targets = [];
+  if (Array.isArray(body.items) && body.items.length > 0) {
+    targets = body.items.map((item) => ({
+      key: item?.key,
+      visibility: normalizeVisibility(item?.visibility),
+    }));
+  } else if (Array.isArray(body.keys) && body.keys.length > 0) {
+    targets = body.keys.map((key) => ({ key, visibility: 'public' }));
+  } else {
+    return errorResponse('Provide at least one file to delete.', 400);
   }
-  if (body.keys.length > 100) {
+
+  if (targets.length > 100) {
     return errorResponse('You can delete at most 100 files per request.', 400);
   }
 
-  const uniqueKeys = [...new Set(body.keys)];
-  for (const key of uniqueKeys) {
-    if (!isValidStorageKey(key)) {
+  const objectPathsSet = new Set();
+  for (const t of targets) {
+    if (!isValidStorageKey(t.key)) {
       return errorResponse('One or more file identifiers are invalid.', 400);
     }
+    objectPathsSet.add(toObjectPath(t.key, t.visibility));
   }
 
   try {
-    const { deleted } = await deleteSupabaseFiles(cfg, uniqueKeys);
+    const { deleted } = await deleteSupabaseFiles(cfg, [...objectPathsSet]);
     return jsonResponse({ deleted, count: deleted.length });
   } catch (err) {
     if (err instanceof StorageError) {

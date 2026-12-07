@@ -110,7 +110,7 @@ export function splitFilename(name) {
   return { stem: str.slice(0, idx), dotExt: str.slice(idx) };
 }
 
-export function createFileIdentityElement(file) {
+export function createFileIdentityElement(file, { showVisibility = false } = {}) {
   const wrap = document.createElement('div');
   wrap.className = 'file-identity';
 
@@ -121,6 +121,9 @@ export function createFileIdentityElement(file) {
 
   const nameWrap = document.createElement('div');
   nameWrap.className = 'file-name-wrap';
+
+  const nameLine = document.createElement('div');
+  nameLine.className = 'file-name-line';
 
   const nameEl = document.createElement('span');
   nameEl.className = 'file-name';
@@ -134,12 +137,30 @@ export function createFileIdentityElement(file) {
     extSpan.textContent = dotExt;
     nameEl.appendChild(extSpan);
   }
+  nameLine.appendChild(nameEl);
+
+  if (showVisibility && file.visibility === 'private') {
+    const chip = document.createElement('span');
+    chip.className = 'vis-chip vis-chip-private';
+    chip.title = 'Password-protected (/private)';
+    chip.appendChild(
+      createSvgIcon(
+        [
+          { tag: 'rect', attrs: { x: '3', y: '11', width: '18', height: '11', rx: '2', ry: '2' } },
+          { tag: 'path', attrs: { d: 'M7 11V7a5 5 0 0 1 10 0v4' } },
+        ],
+        10
+      )
+    );
+    chip.appendChild(document.createTextNode('Private'));
+    nameLine.appendChild(chip);
+  }
 
   const mobileMeta = document.createElement('div');
   mobileMeta.className = 'file-meta-mobile';
   mobileMeta.textContent = `${formatBytes(file.size)} · ${formatDateShort(file.uploadedAt)}`;
 
-  nameWrap.appendChild(nameEl);
+  nameWrap.appendChild(nameLine);
   nameWrap.appendChild(mobileMeta);
   wrap.appendChild(badge);
   wrap.appendChild(nameWrap);

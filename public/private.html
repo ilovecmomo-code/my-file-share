@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Private Files — Shelf</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/css/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href="/" class="brand" aria-label="Back to public files">
+          <img src="/favicon.svg" alt="" class="brand-mark" width="28" height="28" />
+          <span class="brand-name" id="site-name">Shelf</span>
+          <span class="brand-pill brand-pill-private">Private</span>
+        </a>
+        <nav class="topbar-actions" aria-label="Private section navigation">
+          <a href="/" class="btn btn-ghost btn-sm">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            Public files
+          </a>
+          <a href="/admin" id="admin-shortcut" class="btn btn-ghost btn-sm" hidden>
+            Admin
+          </a>
+          <button type="button" id="logout-btn" class="btn btn-secondary btn-sm" hidden>
+            Lock
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page-main">
+      <div class="container">
+        <!-- Session check -->
+        <div id="boot-view" class="auth-shell">
+          <div class="stats-chip">
+            <span class="spinner" aria-hidden="true"></span>
+            <span>Checking access…</span>
+          </div>
+        </div>
+
+        <!-- Password Gate -->
+        <section id="login-view" class="auth-shell" hidden aria-label="Private section sign in">
+          <div class="card auth-card">
+            <div class="auth-icon auth-icon-private" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="7.5" cy="15.5" r="5.5" />
+                <path d="m21 2-9.6 9.6" />
+                <path d="m15.5 7.5 3 3L22 7l-3-3" />
+              </svg>
+            </div>
+            <h1 class="auth-title">Private Files</h1>
+            <p class="auth-desc" id="login-desc">
+              Enter the access password to view and download password-protected files.
+            </p>
+
+            <p id="pending-download-note" class="banner-info" hidden>
+              Enter the password below to start downloading your file.
+            </p>
+
+            <form id="login-form" novalidate>
+              <div class="field">
+                <label for="password-input" class="field-label">Access password</label>
+                <div class="password-wrap">
+                  <input
+                    id="password-input"
+                    name="password"
+                    type="password"
+                    class="text-input"
+                    autocomplete="current-password"
+                    placeholder="Enter private password"
+                    required
+                  />
+                  <button
+                    type="button"
+                    id="toggle-password"
+                    class="password-toggle"
+                    aria-label="Show password"
+                    aria-pressed="false"
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <p id="login-error" class="form-error" role="alert" hidden></p>
+
+              <button type="submit" id="login-submit" class="btn btn-primary btn-lg btn-full">
+                Unlock Private Files
+              </button>
+            </form>
+
+            <div id="disabled-note" class="auth-demo-note" hidden>
+              <span><strong>Owner setup needed:</strong> Add a <code>PRIVATE_PASSWORD</code> secret in Cloudflare Pages → Settings → Variables and secrets, then retry deployment.</span>
+            </div>
+
+            <div id="login-demo-note" class="auth-demo-note" hidden>
+              <span>Local demo mode: check <code>PRIVATE_PASSWORD</code> in <code>.env</code>.</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Unlocked Read-Only Private Directory -->
+        <div id="files-view" hidden>
+          <section class="page-header">
+            <div>
+              <h1 class="page-title">Private Files</h1>
+              <p class="page-subtitle">Password-protected downloads — hidden from the public list.</p>
+            </div>
+            <div class="stats-chip" aria-live="polite">
+              <span class="stats-dot stats-dot-private" aria-hidden="true"></span>
+              <span id="stats-text">Loading files…</span>
+            </div>
+          </section>
+
+          <section class="card" aria-label="Private file directory">
+            <div class="toolbar">
+              <div class="toolbar-row">
+                <div class="search-wrap">
+                  <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8" />
+                    <path d="m21 21-4.3-4.3" />
+                  </svg>
+                  <label for="search-input" class="sr-only">Search private files</label>
+                  <input
+                    id="search-input"
+                    class="search-input"
+                    type="search"
+                    placeholder="Search private files by name or extension…"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <kbd class="search-kbd" id="search-kbd" aria-hidden="true">/</kbd>
+                  <button
+                    type="button"
+                    id="search-clear"
+                    class="search-clear"
+                    aria-label="Clear search"
+                    hidden
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M18 6 6 18" />
+                      <path d="m6 6 12 12" />
+                    </svg>
+                  </button>
+                </div>
+
+                <label for="sort-select" class="sr-only">Sort files</label>
+                <select id="sort-select" class="sort-select">
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                  <option value="name-asc">Name A–Z</option>
+                  <option value="name-desc">Name Z–A</option>
+                  <option value="largest">Largest first</option>
+                  <option value="smallest">Smallest first</option>
+                </select>
+              </div>
+
+              <div class="filter-strip" id="filter-strip" role="group" aria-label="Filter by category"></div>
+            </div>
+
+            <div id="error-banner" class="banner-error" role="alert" hidden>
+              <div class="banner-error-text">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M12 8v4" />
+                  <path d="M12 16h.01" />
+                </svg>
+                <span id="error-text"></span>
+              </div>
+              <button type="button" id="retry-btn" class="btn btn-secondary btn-sm">Retry</button>
+            </div>
+
+            <div id="loading-skeleton" class="skeleton-list" aria-hidden="true">
+              <div class="skeleton-row">
+                <div class="skel skel-icon"></div>
+                <div class="skel skel-text"></div>
+                <div class="skel skel-meta"></div>
+                <div class="skel skel-btn"></div>
+              </div>
+              <div class="skeleton-row">
+                <div class="skel skel-icon"></div>
+                <div class="skel skel-text" style="max-width: 220px"></div>
+                <div class="skel skel-meta"></div>
+                <div class="skel skel-btn"></div>
+              </div>
+            </div>
+
+            <div id="table-wrap" class="file-table-wrap" hidden>
+              <table class="file-table">
+                <thead>
+                  <tr>
+                    <th scope="col" class="col-name">File</th>
+                    <th scope="col" class="col-size">Size</th>
+                    <th scope="col" class="col-date">Uploaded</th>
+                    <th scope="col" class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="file-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="empty-state" class="state-box" hidden>
+              <div class="state-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+              </div>
+              <h2 class="state-title" id="empty-title">No private files yet</h2>
+              <p class="state-desc" id="empty-desc">
+                Files uploaded to the Private folder in Admin will appear here.
+              </p>
+              <div class="state-actions" id="empty-actions"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>Private links require the access password before downloading.</span>
+        <button type="button" id="refresh-link" class="footer-link">Refresh list</button>
+      </div>
+    </footer>
+
+    <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+    <script type="module" src="/js/private.js"></script>
+  </body>
+</html>

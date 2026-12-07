@@ -2,6 +2,7 @@ import { isAuthenticatedAdmin } from '../../lib/auth.js';
 import {
   buildStorageKey,
   getRuntimeConfig,
+  normalizeVisibility,
   validateUploadMetadata,
 } from '../../lib/config.js';
 import {
@@ -14,12 +15,12 @@ import {
 import {
   StorageError,
   createSupabaseSignedUploadUrl,
-  listSupabaseFiles,
+  listAllSupabaseFiles,
 } from '../../lib/supabase.js';
 
 /**
  * POST /api/upload-url (Admin only)
- * Validates file name, size, extension, MIME type, and remaining storage quota,
+ * Validates file metadata, visibility ('public' | 'private'), and combined storage quota,
  * then returns a signed direct-upload PUT URL for Supabase Storage.
  */
 export async function onRequestPost({ request, env }) {
@@ -48,6 +49,7 @@ export async function onRequestPost({ request, env }) {
     return errorResponse('Invalid JSON payload.', 400);
   }
 
+  const visibility = normalizeVisibility(body.visibility);
   const validation = validateUploadMetadata(
     { name: body.name, size: body.size, type: body.type },
     cfg
@@ -57,8 +59,8 @@ export async function onRequestPost({ request, env }) {
   }
 
   try {
-    // Check free-tier storage quota before allowing upload
-    const { totalBytes } = await listSupabaseFiles(cfg);
+    // Check combined (public + private) free-tier storage quota before allowing upload
+    const { totalBytes } = await listAllSupabaseFiles(cfg);
     if (totalBytes + Number(body.size) > cfg.storageQuotaBytes) {
       const remainingMb = Math.max(
         0,
@@ -72,15 +74,19 @@ export async function onRequestPost({ request, env }) {
     }
 
     const storageKey = buildStorageKey(validation.cleanBaseName);
-    const signed = await createSupabaseSignedUploadUrl(cfg, storageKey);
+    const signed = await createSupabaseSignedUploadUrl(cfg, storageKey, visibility);
 
     return jsonResponse({
       uploadUrl: signed.uploadUrl,
       method: 'PUT',
       key: signed.key,
+      visibility,
       name: validation.cleanBaseName,
       contentType: validation.contentType,
-      downloadPath: `/d/${encodeURIComponent(signed.key)}`,
+      downloadPath:
+        visibility === 'private'
+          ? `/p/${encodeURIComponent(signed.key)}`
+          : `/d/${encodeURIComponent(signed.key)}`,
     });
   } catch (err) {
     if (err instanceof StorageError) {
